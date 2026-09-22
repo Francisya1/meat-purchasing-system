@@ -6,7 +6,8 @@ import datetime
 import pdfplumber
 from googleapiclient.http import MediaIoBaseDownload
 
-from modules.google_db import clean_string, get_drive_connection, DRIVE_FOLDER_ID
+# 💡 新增匯入 fetch_all_google_data 用於跨表查閱原文與歷史
+from modules.google_db import clean_string, get_drive_connection, DRIVE_FOLDER_ID, fetch_all_google_data
 from tabs.tab1_update import find_price_columns
 
 def extract_date_from_filename(filename):
@@ -32,9 +33,6 @@ def extract_date_from_filename(filename):
             except: pass
     return datetime.datetime.min
 
-# ==========================================
-# ⚡ 雲端快取記憶引擎 (Cache Engine)
-# ==========================================
 @st.cache_data(show_spinner=False, ttl=86400)
 def cached_parse_cloud_pdf(file_id, supplier, file_name):
     drive_service = get_drive_connection()
@@ -62,8 +60,6 @@ def cached_parse_cloud_pdf(file_id, supplier, file_name):
                 for line in lines:
                     line = line.strip()
                     if len(line) < 5: continue
-                    
-                    # 💡 攔截原始單位
                     raw_unit = ""
                     u_match = re.search(r'(kg|g|lb|lbs|oz|pc|box|箱|件|包|條|盒)', line, re.IGNORECASE)
                     if u_match: raw_unit = u_match.group(1)
@@ -95,7 +91,7 @@ def cached_parse_cloud_pdf(file_id, supplier, file_name):
                             cloud_db.append({
                                 "供應商": supplier, "產地": origin, "品牌": brand, "品名(純)": clean_pname, "包裝規格": spec,
                                 "換算價 ($/LB)": price_lb, "來源檔案": file_name, 
-                                "原價": str(raw_price), "原單位": raw_unit, # 💡 存入原始資料
+                                "原價": str(raw_price), "原單位": raw_unit,
                                 "search_string": f"{origin} {brand} {clean_pname} {supplier}".lower().replace(' ', '')
                             })
             else:
@@ -105,7 +101,7 @@ def cached_parse_cloud_pdf(file_id, supplier, file_name):
                         raw_name_text = match.group(1)
                         price_str = match.group(2)
                         unit_str = match.group(3) if match.group(3) else ""
-                        raw_unit = unit_str.replace('/', '').strip() # 💡 存入原始單位
+                        raw_unit = unit_str.replace('/', '').strip()
                         
                         raw_name_text = re.sub(r'^(抄碼|\d+(\.\d+)?[Kk][Gg]?)\s*', '', raw_name_text).strip()
                         raw_name_text = re.sub(r'[\$\s/\|]+$', '', raw_name_text).strip()
@@ -120,7 +116,7 @@ def cached_parse_cloud_pdf(file_id, supplier, file_name):
                             cloud_db.append({
                                 "供應商": supplier, "產地": origin, "品牌": brand, "品名(純)": clean_pname, "包裝規格": spec,
                                 "換算價 ($/LB)": price_lb, "來源檔案": file_name, 
-                                "原價": price_str, "原單位": raw_unit, # 💡 存入原始資料
+                                "原價": price_str, "原單位": raw_unit,
                                 "search_string": f"{origin} {brand} {clean_pname} {supplier}".lower().replace(' ', '')
                             })
                             
@@ -133,7 +129,7 @@ def cached_parse_cloud_pdf(file_id, supplier, file_name):
                             if "@@@" in p_name: p_name = p_name.split("@@@")[0]
                             price_str = part[1]
                             unit_str = part[2]
-                            raw_unit = unit_str.replace('/', '').strip() # 💡 存入原始單位
+                            raw_unit = unit_str.replace('/', '').strip()
                             
                             raw_name_text = re.sub(r'^(抄碼|\d+(\.\d+)?[Kk][Gg]?)\s*', '', p_name).strip()
                             raw_name_text = re.sub(r'[\$\s/\|]+$', '', raw_name_text).strip()
@@ -148,7 +144,7 @@ def cached_parse_cloud_pdf(file_id, supplier, file_name):
                                 cloud_db.append({
                                     "供應商": supplier, "產地": origin, "品牌": brand, "品名(純)": clean_pname, "包裝規格": spec,
                                     "換算價 ($/LB)": price_lb, "來源檔案": file_name,
-                                    "原價": price_str, "原單位": raw_unit, # 💡 存入原始資料
+                                    "原價": price_str, "原單位": raw_unit,
                                     "search_string": f"{origin} {brand} {clean_pname} {supplier}".lower().replace(' ', '')
                                 })
     return cloud_db
@@ -176,6 +172,18 @@ def render_tab2(global_origins, STATIC_DICT, cat_data, HEADER_MAP, parsed_histor
         with sub_tab1:
             search_ph1 = st.empty()
             search_ph1.markdown(get_wavy_loading_html(), unsafe_allow_html=True)
+            
+            # 💡 提取最新的字典與歷史紀錄，用於追溯原文與 PDF 名稱
+            target_dict, _, hist_vals, _, _ = fetch_all_google_data()
+            latest_dates = {}
+            if len(hist_vals) > 1:
+                for row in hist_vals[1:]:
+                    if len(row) >= 6:
+                        sup = row[2] if len(row) >= 7 else row[1]
+                        date_val = row[1] if len(row) >= 7 and re.match(r'\d{4}-\d{2}-\d{2}', row[1]) else row[0].split()[0]
+                        if sup not in latest_dates or date_val > latest_dates[sup]:
+                            latest_dates[sup] = date_val
+
             compare_results = []
             for sn, all_vals in cat_data.items():
                 if category_filter != "全部" and category_filter.split(" ")[0] != sn: continue
@@ -212,9 +220,18 @@ def render_tab2(global_origins, STATIC_DICT, cat_data, HEADER_MAP, parsed_histor
                                     price_lb_numeric = display_price
                                     if valid_past_prices and display_price <= min(valid_past_prices): hist_alert = "🔥🔥 歷史低位"
                                 
+                                # 💡 追溯原文與來源檔案
+                                raw_name_found = "未知(可能已刪除或手動填入)"
+                                for item in target_dict.get(sup_name, []):
+                                    if item['sku'] == sku:
+                                        raw_name_found = item['name']
+                                        break
+                                source_file = f"{sup_name}_{latest_dates.get(sup_name, '未知日期')}.pdf"
+
                                 compare_results.append({
                                     "SKU": sku, "產地": origin, "標準品名": std_name, "供應商": sup_name,
-                                    "每磅均價 ($/LB)": display_price, "sort_price": price_lb_numeric, "歷史低價提醒": hist_alert
+                                    "每磅均價 ($/LB)": display_price, "sort_price": price_lb_numeric, "歷史低價提醒": hist_alert,
+                                    "報價單原文": raw_name_found, "來源檔案": source_file # 💡 加入結果集
                                 })
             search_ph1.empty()
             
@@ -243,16 +260,20 @@ def render_tab2(global_origins, STATIC_DICT, cat_data, HEADER_MAP, parsed_histor
                     alert_html = f"<span class='{badge_class}'>{row['歷史低價提醒']}</span>" if row['歷史低價提醒'] else ""
                     price_display = "Sold out 斷貨" if is_soldout else f"${row['每磅均價 ($/LB)']:.1f} / LB"
                     
+                    # 💡 生成透視 UI
+                    trace_html = f"<div style='margin-top:6px;'><span style='font-size:11px; background-color:#EEEEEE; color:#555; padding:3px 6px; border-radius:4px;'>📄 原文: {row['報價單原文']} | 來源檔: {row['來源檔案']}</span></div>"
+
                     col_card, col_btn = st.columns([5, 1])
                     with col_card:
-                        st.markdown(f"<div class='{card_class}'><div class='product-card-header'><span class='product-card-title'>【{row['供應商']}】 {row['標準品名']}</span></div><div class='product-card-body'>產地: <span style='color:#0066cc; font-weight:bold;'>{row['產地']}</span> | SKU: {row['SKU']}</div><div class='product-card-price-row'><span class='{price_class}'>{price_display}</span>{alert_html}</div></div>", unsafe_allow_html=True)
+                        st.markdown(f"<div class='{card_class}'><div class='product-card-header'><span class='product-card-title'>【{row['供應商']}】 {row['標準品名']}</span></div><div class='product-card-body'>產地: <span style='color:#0066cc; font-weight:bold;'>{row['產地']}</span> | SKU: {row['SKU']}{trace_html}</div><div class='product-card-price-row'><span class='{price_class}'>{price_display}</span>{alert_html}</div></div>", unsafe_allow_html=True)
                     with col_btn:
-                        st.markdown("<div style='margin-top: 25px;'></div>", unsafe_allow_html=True)
+                        st.markdown("<div style='margin-top: 35px;'></div>", unsafe_allow_html=True)
                         if not is_soldout:
                             if st.button("🛒 加入車內", key=f"t1_add_{idx}"):
                                 st.session_state['quote_cart'].append({
                                     "supplier": row["供應商"], "name": row["標準品名"], "cost": float(row["每磅均價 ($/LB)"]),
-                                    "final_price": 0.0, "profit_pct": 12.0, "profit_dollar": 0.0, "note": f"產地:{row['產地']}"
+                                    "final_price": 0.0, "profit_pct": 12.0, "profit_dollar": 0.0, 
+                                    "note": f"產地:{row['產地']} (原文:{row['報價單原文']})" # 💡 將原文帶入購物車
                                 })
                                 st.toast(f"✅ 【{row['供應商']}】的 {row['標準品名']} 已加入報價車！")
             else: st.warning("🔍 沒找到符合條件的報價。")
@@ -333,7 +354,6 @@ def render_tab2(global_origins, STATIC_DICT, cat_data, HEADER_MAP, parsed_histor
                         for idx, row in df_cloud.iterrows():
                             col_c, col_b = st.columns([5, 1])
                             with col_c:
-                                # 💡 加入「原文與單位」徽章透視顯示
                                 raw_unit_disp = row.get('原單位', '').strip()
                                 if not raw_unit_disp: raw_unit_disp = "未知單位"
                                 raw_html = f"<div style='margin-top:6px;'><span style='font-size:11px; background-color:#EEEEEE; color:#555; padding:3px 6px; border-radius:4px;'>📄 報價單原文: ${row.get('原價', '?')} / {raw_unit_disp}</span></div>"
@@ -345,7 +365,7 @@ def render_tab2(global_origins, STATIC_DICT, cat_data, HEADER_MAP, parsed_histor
                                     st.session_state['quote_cart'].append({
                                         "supplier": row["供應商"], "name": row["品名(純)"], "cost": float(row["換算價 ($/LB)"]),
                                         "final_price": 0.0, "profit_pct": 12.0, "profit_dollar": 0.0, 
-                                        "note": f"產地:{row['產地']} (原文:${row.get('原價','?')} / {raw_unit_disp})" # 自動帶入原單位
+                                        "note": f"產地:{row['產地']} (原文:${row.get('原價','?')} / {raw_unit_disp})"
                                     })
                                     st.toast(f"✅ 【{row['供應商']}】的 {row['品名(純)']} 已加入報價車！")
                     else: st.warning(f"ℹ️ 在雲端未建檔的情報中，沒找到與 `{search_query}` 相關的產品。")
