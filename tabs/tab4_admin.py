@@ -40,7 +40,7 @@ def render_tab4(ACTIVE_SUPPLIERS, HEADER_MAP, target_dict, cat_data, ignore_dict
             hk_tz = pytz.timezone('Asia/Hong_Kong')
             radar_date = st.date_input("🗓️ 報價單日期", datetime.now(hk_tz))
         with col_r3: radar_file = st.file_uploader("上傳報價單進行深層掃描", type="pdf")
-        submit_radar = st.form_submit_button("🚀 啟動新品雷達掃描", use_container_width=True)
+        submit_radar = st.form_submit_button("🚀 啟推新品雷達掃描", use_container_width=True)
         
     if submit_radar and radar_file:
         st.session_state['radar_date_str'] = radar_date.strftime("%Y-%m-%d")
@@ -538,7 +538,7 @@ def render_tab4(ACTIVE_SUPPLIERS, HEADER_MAP, target_dict, cat_data, ignore_dict
                     if r_del or c_upd: fetch_all_google_data.clear(); p5_loading3.empty(); time.sleep(1); st.rerun()
 
     # ==========================================
-    # 🩺 Phase 1: Mapping 母表健康體檢
+    # 🩺 Phase 1 & 2: 體檢與黑名單
     # ==========================================
     st.markdown("---")
     st.markdown("### 🩺 Phase 1: Mapping 母表健康體檢")
@@ -595,11 +595,7 @@ def render_tab4(ACTIVE_SUPPLIERS, HEADER_MAP, target_dict, cat_data, ignore_dict
             if rows_to_del:
                 fetch_all_google_data.clear(); loading_ph8.empty(); st.success(f"🎉 成功刪除 {len(rows_to_del)} 筆錯誤紀錄！")
                 st.session_state['health_errors'] = None; time.sleep(1.5); st.rerun()
-            else: loading_ph8.empty(); st.warning("⚠️ 沒有勾選任何刪除項目。")
 
-    # ==========================================
-    # 🚯 Phase 2: 黑名單 (Ignore List) 快速管理
-    # ==========================================
     st.markdown("---")
     st.markdown("### 🚯 Phase 2: 黑名單 (Ignore List) 快速管理")
     with st.form("add_ignore_form"):
@@ -610,3 +606,133 @@ def render_tab4(ACTIVE_SUPPLIERS, HEADER_MAP, target_dict, cat_data, ignore_dict
         if submit_ig and ig_val:
             get_google_connection()[1].worksheet('Ignore_List').append_row([ig_sup, ig_val, datetime.now(pytz.timezone('Asia/Hong_Kong')).strftime("%Y-%m-%d %H:%M:%S")])
             fetch_all_google_data.clear(); st.success(f"✅ 已加入黑名單！"); time.sleep(1.5); st.rerun()
+
+    # ==========================================
+    # 🧹 Phase 7: 幽靈錯價大掃除
+    # ==========================================
+    st.markdown("---")
+    st.markdown("### 🧹 Phase 7: 幽靈錯價大掃除 (陳年錯誤清理)")
+    st.write("針對過去曾經抓錯的極端價錢，如果該產品在最近 5 次更新中都沒有再出現，且偏離全庫平均值超過 20%，系統會自動將其揪出，讓你一鍵清空！")
+    
+    if st.button("🚀 執行幽靈錯價大掃除", use_container_width=True):
+        loading_ph_ghost = st.empty(); loading_ph_ghost.markdown(get_wavy_loading_html(), unsafe_allow_html=True)
+        gc, sh, _ = get_google_connection()
+        
+        try: hist_raw = sh.worksheet('History_Log').get_all_values()
+        except: hist_raw = []
+        
+        sup_updates = {}
+        for hr in hist_raw[1:]:
+            if len(hr) >= 6:
+                sup = hr[2] if len(hr) >= 7 else hr[1]
+                date_val = hr[1] if len(hr) >= 7 and re.match(r'\d{4}-\d{2}-\d{2}', hr[1]) else hr[0].split()[0]
+                sku = str(hr[3] if len(hr) >= 7 else hr[2]).strip()
+                
+                if sup not in sup_updates: sup_updates[sup] = {}
+                if date_val not in sup_updates[sup]: sup_updates[sup][date_val] = set()
+                sup_updates[sup][date_val].add(sku)
+                
+        # 取每個供應商最近 5 次更新的日期
+        top5_dates = {sup: sorted(list(dates.keys()), reverse=True)[:5] for sup, dates in sup_updates.items()}
+        
+        ghost_anomalies = []
+        for sn, vals in cat_data.items():
+            if not vals: continue
+            sup_cols = {}
+            for sup_name in HEADER_MAP.keys():
+                lb_col, _ = find_price_columns(vals, sup_name, HEADER_MAP)
+                sup_cols[sup_name] = lb_col - 1
+                
+            for r_idx, r in enumerate(vals):
+                if r_idx < 2 or not r: continue
+                sku = str(r[0]).strip()
+                if not sku: continue
+                std_name = " ".join([str(r[i]).strip() for i in range(1, min(6, len(r))) if str(r[i]).strip()])
+                
+                prices = {}
+                for sup, col_idx in sup_cols.items():
+                    if col_idx != -2 and col_idx < len(r):
+                        p_str = str(r[col_idx]).strip()
+                        nums = re.findall(r'\d+\.?\d*', p_str)
+                        if nums and float(nums[0]) > 0 and "sold out" not in p_str.lower():
+                            prices[sup] = float(nums[0])
+                            
+                for sup, p in prices.items():
+                    # 💡 條件 A：在最近 5 次更新中是否曾出現
+                    sku_updated_recently = False
+                    if sup in top5_dates:
+                        for d in top5_dates[sup]:
+                            if sku in sup_updates[sup][d]:
+                                sku_updated_recently = True
+                                break
+                    else:
+                        sku_updated_recently = True # 沒有歷史紀錄的暫不視為幽靈
+                        
+                    if not sku_updated_recently:
+                        # 💡 條件 B：偏離同行平均 > 20%
+                        other_prices = [val for s, val in prices.items() if s != sup]
+                        if len(other_prices) > 0:
+                            avg_other = sum(other_prices) / len(other_prices)
+                            diff = (p - avg_other) / avg_other
+                            if abs(diff) >= 0.20:
+                                ghost_anomalies.append({
+                                    "✔️ 確認清除": False,
+                                    "供應商": sup, "SKU 與 品名": f"[{sku}] {std_name}",
+                                    "幽靈錯價": p, "同行平均價": avg_other, 
+                                    "系統判定": f"已沉寂 >5 期且偏離 {abs(diff)*100:.0f}%",
+                                    "target_row": r_idx + 1, "sheet_name": sn
+                                })
+                                
+        loading_ph_ghost.empty()
+        if ghost_anomalies:
+            st.session_state['ghost_data'] = sorted(ghost_anomalies, key=lambda x: abs(x['幽靈錯價'] - x['同行平均價']), reverse=True)
+            st.warning(f"⚠️ 發現 {len(ghost_anomalies)} 筆幽靈錯價！請勾選後執行大掃除。")
+        else:
+            st.success("✅ 掃描完成！全庫沒有發現任何符合條件的幽靈錯價！")
+            st.session_state['ghost_data'] = None
+
+    if st.session_state.get('ghost_data'):
+        df_ghost = pd.DataFrame(st.session_state['ghost_data'])
+        df_ghost["幽靈錯價"] = df_ghost["幽靈錯價"].apply(lambda x: f"${x:.1f}")
+        df_ghost["同行平均價"] = df_ghost["同行平均價"].apply(lambda x: f"${x:.1f}")
+        
+        edited_ghost = st.data_editor(
+            df_ghost,
+            column_config={
+                "✔️ 確認清除": st.column_config.CheckboxColumn("✔️ 確認清除"),
+                "供應商": st.column_config.TextColumn(disabled=True), "SKU 與 品名": st.column_config.TextColumn(disabled=True),
+                "幽靈錯價": st.column_config.TextColumn(disabled=True), "同行平均價": st.column_config.TextColumn(disabled=True),
+                "系統判定": st.column_config.TextColumn(disabled=True),
+                "target_row": None, "sheet_name": None
+            },
+            use_container_width=True, hide_index=True, height=400
+        )
+        
+        if st.button("💾 執行清除 (將價錢標記為 Sold out)", type="primary", key="fix_ghost"):
+            loading_ph_g2 = st.empty(); loading_ph_g2.markdown(get_wavy_loading_html(), unsafe_allow_html=True)
+            gc, sh, _ = get_google_connection()
+            updates_by_sheet = {}
+            count = 0
+            
+            for idx, row in edited_ghost.iterrows():
+                if row.get("✔️ 確認清除", False):
+                    sup = row.get("供應商", "")
+                    sn = row.get("sheet_name", "")
+                    r_idx = row.get("target_row", -1)
+                    if sn and r_idx != -1 and sn in cat_data:
+                        lb_col, kg_col = find_price_columns(cat_data[sn], sup, HEADER_MAP)
+                        if lb_col != -1:
+                            updates_by_sheet.setdefault(sn, []).append({'range': gspread.utils.rowcol_to_a1(r_idx, lb_col), 'values': [["Sold out"]]})
+                        if kg_col != -1:
+                            updates_by_sheet.setdefault(sn, []).append({'range': gspread.utils.rowcol_to_a1(r_idx, kg_col), 'values': [["Sold out"]]})
+                        count += 1
+                        
+            if count > 0:
+                for sn, upds in updates_by_sheet.items():
+                    sh.worksheet(sn).batch_update(upds)
+                fetch_all_google_data.clear()
+                loading_ph_g2.empty(); st.balloons()
+                st.success(f"🎉 成功清除了 {count} 筆幽靈錯價！")
+                st.session_state['ghost_data'] = None; time.sleep(1.5); st.rerun()
+            else:
+                loading_ph_g2.empty(); st.warning("⚠️ 沒有勾選任何要清除的項目。")
