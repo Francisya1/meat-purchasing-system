@@ -23,17 +23,6 @@ if 'anomaly_data' not in st.session_state: st.session_state['anomaly_data'] = No
 if 'quote_cart' not in st.session_state: st.session_state['quote_cart'] = []
 
 # ==========================================
-# 🍪 Cookie 管理機制
-# ==========================================
-try:
-    from streamlit_cookies_controller import CookieController
-    cookie_controller = CookieController(key="auth_cookie_manager")
-    has_cookie_lib = True
-except ImportError:
-    has_cookie_lib = False
-    cookie_controller = None
-
-# ==========================================
 # 📥 匯入底層模組與拆分後的分頁
 # ==========================================
 from modules.google_db import fetch_all_google_data, SUPPLIERS, clean_string
@@ -126,16 +115,6 @@ def check_password():
         st.session_state["login_success"] = True
         st.session_state["username"] = st.query_params.get("user", "User")
         return True
-    if has_cookie_lib:
-        try:
-            cookies = cookie_controller.getAll()
-            if isinstance(cookies, dict) and cookies.get('meat_app_auth') == "Meat2026_Logged_In":
-                st.session_state["login_success"] = True
-                st.session_state["username"] = cookies.get('meat_app_user', 'User')
-                st.query_params["auth"] = "valid"
-                st.query_params["user"] = st.session_state["username"]
-                return True
-        except: pass
 
     st.markdown("<br><br>", unsafe_allow_html=True)
     col1, col2, col3 = st.columns([1, 2, 1])
@@ -144,8 +123,6 @@ def check_password():
             st.markdown("<h2 style='text-align: center; margin-top:0; padding-top:0;'>更新報價及搜尋系統</h2><hr style='margin-top:0;'>", unsafe_allow_html=True)
             username = st.text_input("👤 使用者名稱", placeholder="你的名字 (例如: Francis)")
             password = st.text_input("🔑 密碼", type="password")
-            remember_me = False
-            if has_cookie_lib: remember_me = st.checkbox("☑️ 記住我 (保持登入狀態 30 天)")
             st.markdown("<br>", unsafe_allow_html=True)
             submitted = st.form_submit_button("🚀 登入 / Enter", use_container_width=True)
             
@@ -156,11 +133,6 @@ def check_password():
                     st.session_state["username"] = username.strip()
                     st.query_params["auth"] = "valid"
                     st.query_params["user"] = username.strip()
-                    if remember_me and has_cookie_lib:
-                        try:
-                            cookie_controller.set('meat_app_auth', "Meat2026_Logged_In", max_age=30*86400, path='/')
-                            cookie_controller.set('meat_app_user', username.strip(), max_age=30*86400, path='/')
-                        except: pass
                     st.rerun()
                 else: st.error("❌ 密碼錯誤，請重新輸入！")
     return False
@@ -226,12 +198,9 @@ with st.sidebar:
     st.markdown("---")
     if st.button("🚪 登出系統", use_container_width=True):
         st.query_params.clear()
-        if has_cookie_lib:
-            try: cookie_controller.remove('meat_app_auth'); cookie_controller.remove('meat_app_user')
-            except: pass
         st.session_state.clear()
         st.rerun()
-    st.caption("版本號: v33.1 (加入側邊欄強制刷新鍵)")
+    st.caption("版本號: v33.2 (移除外部 Cookie 依賴)")
 
 tab1, tab2, tab3, tab4, tab5 = st.tabs(["一鍵更新報價", "日常搜尋", "📊 智能入貨分析", "⚙️ 系統管理 (開發者專用)", "🛒 報價計算車"])
 
