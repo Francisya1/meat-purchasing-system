@@ -18,7 +18,7 @@ from modules.config import (
 from modules.google_db import (
     get_google_connection,
     get_drive_connection,
-    fetch_all_google_data,
+    clear_all_db_caches,
     _get_drive_folder_id,
 )
 from modules.anchor_engine import scan_pdf_with_anchors
@@ -438,7 +438,7 @@ def render_tab1(ACTIVE_SUPPLIERS, HEADER_MAP, target_dict, cat_data, parsed_hist
                         if formats_by_sheet[sn]:
                             format_cell_ranges(target_ws, formats_by_sheet[sn])
                     sh.worksheet("History_Log").append_rows(history_records)
-                    fetch_all_google_data.clear()
+                    clear_all_db_caches()
                     loading_ph3.empty()
                     st.balloons()
                     st.success(f"🎉 成功寫入 {update_count} 筆報價資料！")

@@ -12,7 +12,7 @@ from googleapiclient.http import MediaIoBaseUpload
 from modules.config import clean_string, find_price_columns, identify_supplier
 from modules.google_db import (
     get_google_connection,
-    fetch_all_google_data,
+    clear_all_db_caches,
     get_drive_connection,
     _get_drive_folder_id,
 )
@@ -241,7 +241,7 @@ def render_tab4(ACTIVE_SUPPLIERS, HEADER_MAP, target_dict, cat_data, ignore_dict
                 if history_records:
                     sh.worksheet("History_Log").append_rows(history_records)
                 if map_adds or updates_by_sheet:
-                    fetch_all_google_data.clear()
+                    clear_all_db_caches()
                     loading_ph5.empty()
                     st.balloons()
                     st.success(f"🎉 成功新增 {len(map_adds)} 筆 Mapping！")
@@ -379,7 +379,7 @@ def render_tab4(ACTIVE_SUPPLIERS, HEADER_MAP, target_dict, cat_data, ignore_dict
                     for sn, upds in price_upd_dict.items():
                         sh.worksheet(sn).batch_update(upds)
                     if rows_to_delete or cells_to_update or price_upd_dict:
-                        fetch_all_google_data.clear()
+                        clear_all_db_caches()
                         ph.empty()
                         st.balloons()
                         st.session_state["anomaly_data"] = None
@@ -490,7 +490,7 @@ def render_tab4(ACTIVE_SUPPLIERS, HEADER_MAP, target_dict, cat_data, ignore_dict
                     if price_upd_dict:
                         for sn, upds in price_upd_dict.items():
                             sh.worksheet(sn).batch_update(upds)
-                        fetch_all_google_data.clear()
+                        clear_all_db_caches()
                         ph.empty()
                         st.balloons()
                         st.session_state["abs_anom_data"] = None
@@ -595,7 +595,7 @@ def render_tab4(ACTIVE_SUPPLIERS, HEADER_MAP, target_dict, cat_data, ignore_dict
                     if cnt > 0:
                         for sn, upds in upds_by_sn.items():
                             sh.worksheet(sn).batch_update(upds)
-                        fetch_all_google_data.clear()
+                        clear_all_db_caches()
                         ph.empty()
                         st.balloons()
                         st.session_state["ghost_data"] = None
@@ -687,7 +687,7 @@ def render_tab4(ACTIVE_SUPPLIERS, HEADER_MAP, target_dict, cat_data, ignore_dict
                     if c_upd:
                         map_ws.batch_update(c_upd)
                     if r_del or c_upd:
-                        fetch_all_google_data.clear()
+                        clear_all_db_caches()
                         st.session_state["semantic_data"] = None
                         st.rerun()
 
@@ -746,7 +746,7 @@ def render_tab4(ACTIVE_SUPPLIERS, HEADER_MAP, target_dict, cat_data, ignore_dict
                         if c_upd:
                             map_ws.batch_update(c_upd)
                         if r_del or c_upd:
-                            fetch_all_google_data.clear()
+                            clear_all_db_caches()
                             st.rerun()
                 else:
                     st.info("找不到符合的 Mapping 紀錄。")
@@ -812,7 +812,7 @@ def render_tab4(ACTIVE_SUPPLIERS, HEADER_MAP, target_dict, cat_data, ignore_dict
                 for r in sorted(set(rows_to_del), reverse=True):
                     mapping_ws.delete_rows(r)
                 if rows_to_del:
-                    fetch_all_google_data.clear()
+                    clear_all_db_caches()
                     st.session_state["health_errors"] = None
                     st.rerun()
 
@@ -828,7 +828,7 @@ def render_tab4(ACTIVE_SUPPLIERS, HEADER_MAP, target_dict, cat_data, ignore_dict
                 get_google_connection()[1].worksheet("Ignore_List").append_row(
                     [ig_sup, ig_val.strip(), datetime.now(pytz.timezone("Asia/Hong_Kong")).strftime("%Y-%m-%d %H:%M:%S")]
                 )
-                fetch_all_google_data.clear()
+                clear_all_db_caches()
                 st.success("✅ 已加入黑名單！")
                 time.sleep(1)
                 st.rerun()

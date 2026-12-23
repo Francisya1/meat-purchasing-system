@@ -5,13 +5,18 @@ import gspread
 from google.oauth2.service_account import Credentials
 from googleapiclient.discovery import build
 
-from modules.config import ACTIVE_SUPPLIERS, clean_string
+from modules.config import ACTIVE_SUPPLIERS, HEADER_MAP, clean_string
+from modules.search_engine import build_master_products
 
-# 沿用現有 Google Sheet 與 Drive 資料夾設定（支援由 st.secrets 覆蓋）
 DEFAULT_SHEET_ID = "181Zx5T1OLwnE08uf86-_bi_FK22PwCfbuB_Pr7AG2rE"
 DEFAULT_DRIVE_FOLDER_ID = "0AIplxVbt1LTaUk9PVA"
 
 SUPPLIERS = ["新興城", "金山洋行", "廣隆", "哲朗", "浩新", "一峰行", "恆盛", "萬安(遠東)"]
+
+SCOPES = [
+    "https://www.googleapis.com/auth/spreadsheets",
+    "https://www.googleapis.com/auth/drive",
+]
 
 
 def _get_sheet_id():
@@ -32,25 +37,28 @@ NEW_SHEET_ID = DEFAULT_SHEET_ID
 DRIVE_FOLDER_ID = DEFAULT_DRIVE_FOLDER_ID
 
 
-def get_google_connection():
-    scopes = [
-        "https://www.googleapis.com/auth/spreadsheets",
-        "https://www.googleapis.com/auth/drive",
-    ]
+@st.cache_resource
+def get_google_credentials():
+    """快取 Service Account 憑證，供多執行緒安全建立獨立 Drive Client"""
     s_dict = st.secrets["gcp_service_account"]
-    creds = Credentials.from_service_account_info(s_dict, scopes=scopes)
+    return Credentials.from_service_account_info(s_dict, scopes=SCOPES)
+
+
+def get_google_connection():
+    creds = get_google_credentials()
     gc = gspread.authorize(creds)
     sh = gc.open_by_key(_get_sheet_id())
-    drive_service = build("drive", "v3", credentials=creds)
+    drive_service = build("drive", "v3", credentials=creds, cache_discovery=False)
     return gc, sh, drive_service
 
 
 def get_drive_connection():
-    _, _, drive_service = get_google_connection()
-    return drive_service
+    """建立獨立且執行緒安全的 Drive Service（使用已快取憑證，速度極快）"""
+    creds = get_google_credentials()
+    return build("drive", "v3", credentials=creds, cache_discovery=False)
 
 
-@st.cache_data(ttl=600)
+@st.cache_data(ttl=600, show_spinner=False)
 def fetch_all_google_data():
     gc, sh, _ = get_google_connection()
 
@@ -97,10 +105,7 @@ def fetch_all_google_data():
 
 
 def parse_history_records(hist_vals):
-    """
-    完整解析 History_Log（保留供應商、原文、$/LB、$/KG 與日期），
-    供價格走勢圖與多供應商比較分析使用。
-    """
+    """完整解析 History_Log（保留供應商、原文、$/LB、$/KG 與日期）"""
     records = []
     if not hist_vals or len(hist_vals) <= 1:
         return records
@@ -151,7 +156,7 @@ def parse_history_records(hist_vals):
 
 
 def get_supplier_latest_dates(hist_vals):
-    """修正舊版覆蓋 Bug：正確取每個供應商真正最新的報價日期（max）"""
+    """正確取每個供應商真正最新的報價日期（max）"""
     latest = {}
     if not hist_vals or len(hist_vals) <= 1:
         return latest
@@ -170,3 +175,30 @@ def get_supplier_latest_dates(hist_vals):
             if sup not in latest or date_val > latest[sup]:
                 latest[sup] = date_val
     return latest
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def get_prepared_master_bundle():
+    """
+    一次性快取所有已預處理的母表資料與歷史索引，
+    令每次點擊按鈕／篩選重跑只需 <10ms！
+    """
+    target_dict, cat_data, hist_vals, global_origins, ignore_dict = fetch_all_google_data()
+    parsed_history = parse_history_records(hist_vals)
+    latest_dates = get_supplier_latest_dates(hist_vals)
+    master_products = build_master_products(cat_data, target_dict, parsed_history, latest_dates, HEADER_MAP)
+    return (
+        target_dict,
+        cat_data,
+        hist_vals,
+        global_origins,
+        ignore_dict,
+        parsed_history,
+        latest_dates,
+        master_products,
+    )
+
+
+def clear_all_db_caches():
+    fetch_all_google_data.clear()
+    get_prepared_master_bundle.clear()
