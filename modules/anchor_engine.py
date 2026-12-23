@@ -1,5 +1,6 @@
 import pdfplumber
 import re
+from modules.pdf_xray import normalize_spaced_price
 
 def clean_for_match(text):
     if not text: return ""
@@ -13,22 +14,50 @@ def clean_for_match(text):
 def get_keywords(name):
     return [clean_for_match(p) for p in str(name).split() if clean_for_match(p)]
 
+def _clean_cell(c):
+    s = str(c).replace('\n', ' ').strip() if c else ""
+    if '$' in s:
+        fixed = normalize_spaced_price(s)
+        return fixed
+    return s
+
 def scan_pdf_with_anchors(pdf_bytes, targets, supplier_name=""):
     all_rows = []
     with pdfplumber.open(pdf_bytes) as pdf:
         for page in pdf.pages:
             tables = page.extract_tables()
+            has_jinshan_table = False
             if tables:
                 for table in tables:
                     for row in table:
-                        cells = [str(c).replace('\n', ' ').strip() if c else "" for c in row]
-                        if any(cells): all_rows.append(cells)
-            text = page.extract_text()
-            if text:
-                for line in text.split('\n'):
-                    if line.strip():
-                        fake_cells = [c.strip() for c in re.split(r' {2,}|\t', line.strip()) if c.strip()]
-                        all_rows.append(fake_cells)
+                        cells = [_clean_cell(c) for c in row]
+                        if not any(cells):
+                            continue
+                        # 金山洋行多欄排版獨立拆欄，避免空白價錢跨欄誤抓隔壁貨品價錢
+                        if supplier_name == "金山洋行" and len(cells) >= 15:
+                            has_jinshan_table = True
+                            for base in (0, 5, 10):
+                                sub = cells[base : base + 5]
+                                if any(sub):
+                                    all_rows.append(sub)
+                        elif supplier_name == "金山洋行" and len(cells) >= 13:
+                            has_jinshan_table = True
+                            for o_i, n_i, p_i, u_i, d_i in ((1, 2, 3, 4, 5), (8, 9, 10, 11, 12)):
+                                full_name = f"{cells[o_i]} {cells[n_i]}".strip() if cells[o_i] and cells[o_i] != "產地" else cells[n_i]
+                                sub = [full_name, cells[p_i], cells[u_i], cells[d_i]]
+                                if any(sub):
+                                    all_rows.append(sub)
+                        else:
+                            all_rows.append(cells)
+            # 金山洋行有完整表格時不再混入多欄合併純文字行（防止跨欄誤抓）
+            if not (supplier_name == "金山洋行" and has_jinshan_table):
+                text = page.extract_text()
+                if text:
+                    for line in text.split('\n'):
+                        if line.strip():
+                            fixed_line = re.sub(r'\$\s*([\d.\s]+)', lambda m: '$' + re.sub(r'\s+', '', m.group(1)) + ' ', line.strip())
+                            fake_cells = [c.strip() for c in re.split(r' {2,}|\t', fixed_line) if c.strip()]
+                            all_rows.append(fake_cells)
 
     extracted_items = {}
     found_skus = set()

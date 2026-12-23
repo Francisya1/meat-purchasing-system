@@ -23,6 +23,7 @@ from modules.google_db import (
 )
 from modules.anchor_engine import scan_pdf_with_anchors
 from modules.pdf_parser import extract_robust_pool, extract_date_from_pdf_bytes
+from modules.pdf_xray import normalize_spaced_price
 from tabs.tab2_search import clear_cloud_search_cache
 
 
@@ -145,7 +146,9 @@ def render_tab1(ACTIVE_SUPPLIERS, HEADER_MAP, target_dict, cat_data, parsed_hist
                         clean_target = clean_string(raw_name)
                         for c_raw, r_data in robust_pool.items():
                             if clean_target in c_raw or c_raw in clean_target:
-                                price_val = r_data["price"]
+                                price_val = normalize_spaced_price(r_data["price"])
+                                if not price_val:
+                                    continue
                                 if price_val == "清" or "sold" in str(price_val).lower():
                                     extracted_items[sku] = {
                                         "raw_price": 0.0,

@@ -5,9 +5,32 @@ import re
 KNOWN_BRANDS = ["CP", "IBP", "EXCEL", "SWIFT", "NATIONAL", "AURORA", "TYSON", "SEARA", "SADIA", "PERDUE", "JBS", "BRF", "KILCOY", "MIDFIELD", "TEYS", "AMH", "CAB", "PRIME", "CHOICE"]
 KNOWN_ORIGINS = ["越南", "美國", "巴西", "荷蘭", "加拿大", "澳洲", "紐西蘭", "泰國", "中國", "日本", "丹麥", "西班牙", "愛爾蘭", "英國", "智利", "烏拉圭", "阿根廷", "波蘭", "法國", "德國", "印度"]
 
+def normalize_spaced_price(text):
+    """
+    修復金山洋行等 PDF 價錢中間夾雜空格的問題：
+    '$ 3 0.5' -> '$30.5'、'$ 5 .2' -> '$5.2'、'$ 1 8.0' -> '$18.0'
+    純空白或無數字（如 ''、'$'、'-'）回傳 ''
+    """
+    if not text:
+        return ""
+    s = str(text).strip()
+    if not s:
+        return ""
+    if "清" in s or "sold" in s.lower():
+        return "清"
+    # 把 $ 後面或純數字之間被 PDF 拆開的空格合併
+    compact = re.sub(r"(?<=[\d.$])\s+(?=[\d.])", "", s)
+    compact = re.sub(r"\$\s+(?=\d)", "$", compact)
+    # 如果沒有任何數字，視為空白報價
+    if not re.search(r"\d", compact):
+        return ""
+    return compact
+
+
 def extract_price(text):
     if not text: return None
-    clean_text = str(text).replace(" ", "") 
+    clean_text = normalize_spaced_price(text).replace(" ", "")
+    if not clean_text: return None
     if "清" in clean_text: return "清"
     nums = [float(n) for n in re.findall(r'\d+\.?\d*', clean_text) if 2 <= float(n) <= 5000]
     return nums[-1] if nums else None
@@ -184,9 +207,33 @@ def parse_supplier_row(selected_supplier, cells):
         if len(cells) >= 7 and cells[5]: extracted_parts.append((f"{cells[5]}@@@{selected_supplier}", cells[6], cells[6]))
         
     elif selected_supplier == "金山洋行":
-        for i, cell in enumerate(cells):
-            if len(cell) > 5 and not re.match(r'^\d', cell): 
-                if i+2 < len(cells): extracted_parts.append((f"{cell}@@@{selected_supplier}", cells[i+1], cells[i+2]))
+        # 1. 現貨報價單標準 3 欄排版（每組 5 格：重量, 貨名, 單價, 單位, 倉位）
+        if len(cells) >= 15:
+            for base in (0, 5, 10):
+                name_c = str(cells[base + 1]).strip()
+                price_c = normalize_spaced_price(cells[base + 2])
+                unit_c = str(cells[base + 3]).strip()
+                if name_c and name_c != "貨名" and price_c:
+                    extracted_parts.append((f"{name_c}@@@{selected_supplier}", price_c, unit_c))
+        # 2. 花貨報價單標準 2 欄排版（13 格：產地+貨名+價格+單位+到貨日期）
+        elif len(cells) >= 13:
+            for o_i, n_i, p_i, u_i in ((1, 2, 3, 4), (8, 9, 10, 11)):
+                origin_c = str(cells[o_i]).strip()
+                name_c = str(cells[n_i]).strip()
+                price_c = normalize_spaced_price(cells[p_i])
+                unit_c = str(cells[u_i]).strip()
+                if name_c and name_c != "貨名" and price_c:
+                    full_name = f"{origin_c} {name_c}".strip() if origin_c and origin_c != "產地" else name_c
+                    extracted_parts.append((f"{full_name}@@@{selected_supplier}", price_c, unit_c))
+        # 3. 其他非標準欄數後備
+        else:
+            for i, cell in enumerate(cells):
+                c_str = str(cell).strip()
+                if len(c_str) > 3 and not re.match(r'^[\d\s$.]+$', c_str) and c_str not in ("貨名", "產地", "重量", "單價", "價格", "單位", "倉位"):
+                    if i + 2 < len(cells):
+                        price_c = normalize_spaced_price(cells[i + 1])
+                        if price_c:
+                            extracted_parts.append((f"{c_str}@@@{selected_supplier}", price_c, str(cells[i + 2]).strip()))
                 
     elif selected_supplier == "恆盛": 
         for i, cell in enumerate(cells):
