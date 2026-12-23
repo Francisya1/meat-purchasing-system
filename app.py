@@ -1,13 +1,14 @@
 import base64
 import hashlib
 import hmac
+import html
 import time
 from datetime import datetime
 import pytz
 import streamlit as st
 
 st.set_page_config(
-    page_title="凍肉報價與採購系統 - Francis",
+    page_title="Indoguna Lordly · 凍肉採購格價系統",
     layout="wide",
     page_icon="🥩",
     initial_sidebar_state="expanded",
@@ -40,12 +41,7 @@ for k, v in DEFAULTS.items():
         st.session_state[k] = v
 
 from modules.config import ACTIVE_SUPPLIERS, HEADER_MAP, STATIC_DICT
-from modules.google_db import (
-    fetch_all_google_data,
-    parse_history_records,
-    get_supplier_latest_dates,
-)
-from modules.search_engine import build_master_products
+from modules.google_db import get_prepared_master_bundle, clear_all_db_caches
 from modules.ui_styles import inject_styles, get_wavy_loading_html
 from tabs.tab1_update import render_tab1
 from tabs.tab2_search import render_tab2, clear_cloud_search_cache
@@ -61,7 +57,6 @@ _REMEMBER_DAYS = 14
 
 
 def _get_signing_key() -> bytes:
-    """產生伺服器端簽章金鑰（優先使用 Secrets 私鑰，避免偽造登入 Token）"""
     parts = [_FALLBACK_PW_HASH]
     try:
         if "app_password" in st.secrets:
@@ -82,7 +77,6 @@ def _create_remember_token(username: str, days: int = _REMEMBER_DAYS) -> str:
 
 
 def _verify_remember_token(token: str):
-    """驗證簽章與有效期限，回傳使用者名稱或 None"""
     if not token or "." not in token:
         return None
     try:
@@ -112,11 +106,9 @@ def _verify_password(input_pw: str) -> bool:
 
 
 def check_password() -> bool:
-    """安全登入檢查（支援 HMAC 簽章『記住我』免重複登入）"""
     if st.session_state.get("login_success"):
         return True
 
-    # 檢查安全簽章 Token（取代舊版不安全的 ?auth=valid）
     token = st.query_params.get("s", "")
     if token:
         verified_user = _verify_remember_token(token)
@@ -131,19 +123,20 @@ def check_password() -> bool:
                 pass
 
     st.markdown("<br><br>", unsafe_allow_html=True)
-    _, col2, _ = st.columns([1.2, 1.8, 1.2])
+    _, col2, _ = st.columns([1.3, 1.6, 1.3])
     with col2:
         with st.container(border=True):
-            st.markdown("<div class='login-title'>🥩 凍肉報價與採購系統</div>", unsafe_allow_html=True)
-            st.markdown("<div class='login-sub'>Indoguna Lordly 內部格價、走勢分析及報價平台</div>", unsafe_allow_html=True)
+            st.markdown("<div class='login-eyebrow'>INDOGUNA LORDLY</div>", unsafe_allow_html=True)
+            st.markdown("<div class='login-title'>凍肉採購格價系統</div>", unsafe_allow_html=True)
+            st.markdown("<div class='login-sub'>Fine Meats Pricing · Trends · Quotation</div>", unsafe_allow_html=True)
             with st.form("login_form", border=False):
-                username = st.text_input("👤 使用者名稱", placeholder="輸入你的名字（例如：Francis）")
-                password = st.text_input("🔑 登入密碼", type="password", placeholder="請輸入系統密碼")
-                remember_me = st.checkbox(f"☑️ 記住我（{_REMEMBER_DAYS} 天內免重複登入，可加入書籤直接開啟）", value=True)
-                submitted = st.form_submit_button("🚀 登入系統", type="primary", use_container_width=True)
+                username = st.text_input("使用者名稱", placeholder="輸入你的名字（例如：Francis）")
+                password = st.text_input("登入密碼", type="password", placeholder="請輸入系統密碼")
+                remember_me = st.checkbox(f"記住我（{_REMEMBER_DAYS} 天內免重複登入，可加入書籤）", value=True)
+                submitted = st.form_submit_button("進入系統", type="primary", use_container_width=True)
                 if submitted:
                     if not username.strip():
-                        st.warning("⚠️ 請填寫使用者名稱！")
+                        st.warning("請填寫使用者名稱。")
                     elif _verify_password(password):
                         clean_user = username.strip()
                         st.session_state["login_success"] = True
@@ -158,7 +151,7 @@ def check_password() -> bool:
                                 pass
                         st.rerun()
                     else:
-                        st.error("❌ 密碼錯誤，請重新輸入！")
+                        st.error("密碼錯誤，請重新輸入。")
     return False
 
 
@@ -166,51 +159,73 @@ if not check_password():
     st.stop()
 
 # ==========================================
-# 📥 載入雲端資料庫（沿用 Streamlit Secrets 雲端連線）
+# ⚡ 載入已預處理快取母表（重跑 <10ms）
 # ==========================================
-loading_ph = st.empty()
-loading_ph.markdown(get_wavy_loading_html("正在同步雲端母表與歷史報價..."), unsafe_allow_html=True)
 try:
-    target_dict, cat_data, hist_vals, global_origins, ignore_dict = fetch_all_google_data()
+    (
+        target_dict,
+        cat_data,
+        hist_vals,
+        global_origins,
+        ignore_dict,
+        parsed_history,
+        latest_dates,
+        master_products,
+    ) = get_prepared_master_bundle()
 except Exception as e:
-    loading_ph.empty()
-    st.error(f"❌ 無法連接 Google Sheets 資料庫：{e}")
+    st.error(f"無法連接 Google Sheets 資料庫：{e}")
     st.stop()
-loading_ph.empty()
 
-parsed_history = parse_history_records(hist_vals)
-latest_dates = get_supplier_latest_dates(hist_vals)
-master_products = build_master_products(cat_data, target_dict, parsed_history, latest_dates, HEADER_MAP)
 total_skus = sum(max(0, len(v) - 2) for v in cat_data.values() if v)
+active_sup_cnt = sum(1 for s in ACTIVE_SUPPLIERS if s in latest_dates)
 hk_today = datetime.now(pytz.timezone("Asia/Hong_Kong")).date()
+username_disp = st.session_state.get("username", "User")
+avatar_char = html.escape(username_disp[0].upper()) if username_disp else "U"
+cart_cnt = len(st.session_state.get("quote_cart", []))
 
 # ==========================================
-# 📌 簡潔側邊欄 (Sidebar)
+# 🧭 精品側邊欄 (Executive Rail)
 # ==========================================
 with st.sidebar:
-    st.markdown(f"### 👋 {st.session_state.get('username', 'User')}")
-    cart_cnt = len(st.session_state.get("quote_cart", []))
-
-    c_m1, c_m2 = st.columns(2)
-    c_m1.metric("追蹤 SKU", total_skus)
-    c_m2.metric("報價車", f"{cart_cnt} 項")
+    st.markdown(
+        f"""
+        <div class='sidebar-profile'>
+            <div class='avatar-circle'>{avatar_char}</div>
+            <div>
+                <div class='profile-name'>{html.escape(username_disp)}</div>
+                <div class='profile-role'>Indoguna Lordly Procurement</div>
+            </div>
+        </div>
+        <div class='sidebar-kpi-grid'>
+            <div class='sidebar-kpi-tile'>
+                <div class='sidebar-kpi-label'>追蹤 SKU</div>
+                <div class='sidebar-kpi-val'>{total_skus}</div>
+            </div>
+            <div class='sidebar-kpi-tile'>
+                <div class='sidebar-kpi-label'>報價車</div>
+                <div class='sidebar-kpi-val'>{cart_cnt}</div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
     if st.button("🔄 刷新雲端資料", type="primary", use_container_width=True):
-        fetch_all_google_data.clear()
+        clear_all_db_caches()
         clear_cloud_search_cache()
-        st.toast("✅ 已刷新最新雲端資料")
-        time.sleep(0.4)
+        st.toast("✅ 已清除快取並重新同步雲端資料")
+        time.sleep(0.3)
         st.rerun()
 
-    st.markdown("---")
-    st.markdown("**📅 供應商最後更新**")
+    st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
+    st.markdown("<div style='font-size:11.5px;font-weight:700;color:#64748B;letter-spacing:0.8px;margin-bottom:6px;'>供應商最後更新</div>", unsafe_allow_html=True)
 
     rows_html = []
     for sup in ACTIVE_SUPPLIERS:
         d_str = latest_dates.get(sup)
         if not d_str:
             dot_cls = "dot-none"
-            right_txt = "<span style='color:#94A3B8;'>尚未更新</span>"
+            right_txt = "<span style='color:#94A3B8;'>未更新</span>"
         else:
             try:
                 days_ago = (hk_today - datetime.strptime(d_str, "%Y-%m-%d").date()).days
@@ -218,28 +233,42 @@ with st.sidebar:
                 days_ago = 0
             if days_ago <= 14:
                 dot_cls = "dot-fresh"
-                right_txt = f"<span style='color:#047857;font-weight:600;'>{d_str}</span>"
+                right_txt = f"<span style='color:#065F46;font-weight:600;'>{d_str}</span>"
             else:
                 dot_cls = "dot-stale"
                 right_txt = f"<span style='color:#B45309;font-weight:600;'>{d_str}</span>"
         rows_html.append(
             f"<div class='sup-status-row'>"
-            f"<span><span class='sup-dot {dot_cls}'></span><b>{sup}</b></span>"
+            f"<span><span class='sup-dot {dot_cls}'></span><b>{html.escape(sup)}</b></span>"
             f"{right_txt}</div>"
         )
     st.markdown("".join(rows_html), unsafe_allow_html=True)
 
-    st.markdown("---")
-    if st.button("🚪 登出系統", use_container_width=True):
+    st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
+    if st.button("登出系統", use_container_width=True):
         st.query_params.clear()
         st.session_state.clear()
         st.rerun()
-    st.caption("v2.2 Clean & 金山修復版")
+    st.caption("Indoguna Lordly · v3.0 Executive")
 
 # ==========================================
-# 🎯 簡潔標題 + 主分頁導覽
+# 🏛️ 極簡品牌頂欄
 # ==========================================
-st.markdown("### 🥩 凍肉報價與採購系統")
+st.markdown(
+    f"""
+    <div class='brand-topbar'>
+        <div>
+            <div class='brand-eyebrow'>INDOGUNA LORDLY</div>
+            <div class='brand-title'>凍肉採購格價系統</div>
+        </div>
+        <div class='brand-status-group'>
+            <span class='status-chip'><span class='status-dot-live'></span>{active_sup_cnt}/{len(ACTIVE_SUPPLIERS)} 供應商已同步</span>
+            <span class='status-chip'>歷史紀錄 {len(parsed_history):,} 筆</span>
+        </div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 
 cart_label = f"🛒 報價計算車 ({cart_cnt})" if cart_cnt > 0 else "🛒 報價計算車"
 tab_search, tab_trend, tab_quote, tab_update, tab_admin = st.tabs([
