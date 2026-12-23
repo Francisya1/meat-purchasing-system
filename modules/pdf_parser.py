@@ -2,7 +2,7 @@ import re
 import pdfplumber
 from datetime import datetime
 from modules.config import clean_string, MONTH_MAP
-from modules.pdf_xray import parse_supplier_row, deep_decode_item
+from modules.pdf_xray import parse_supplier_row, deep_decode_item, normalize_spaced_price
 from modules.search_engine import detect_meat_category
 
 
@@ -193,24 +193,26 @@ def extract_robust_pool(pdf_bytes, supplier):
                             if len(c_raw) > 2:
                                 robust_pool[c_raw] = {"price": part[1], "unit": part[2], "raw_name": p_name}
 
-                # 補充純文字掃描（避免沒有框線的 PDF 表格漏抓，例如金山洋行 / 哲朗）
-                for line in lines:
-                    matches = re.finditer(
-                        r"(.*?)(?:\$|HKD|HK\$)\s*(\d+(?:\.\d+)?|清)\s*(?:/\s*)?(磅|LB|KG|P|K|件|箱|包|條|盒)?",
-                        line,
-                        re.IGNORECASE,
-                    )
-                    for match in matches:
-                        raw_name = match.group(1).strip()
-                        raw_name = re.sub(r"^(抄碼|\d+(\.\d+)?[KkPp][Gg]?)\s*", "", raw_name).strip()
-                        raw_name = re.sub(r"[\$\s/\|]+$", "", raw_name).strip()
-                        c_raw = clean_string(raw_name)
-                        if len(c_raw) > 2 and c_raw not in robust_pool:
-                            robust_pool[c_raw] = {
-                                "price": match.group(2),
-                                "unit": match.group(3) or "",
-                                "raw_name": raw_name,
-                            }
+                # 補充純文字掃描（金山洋行表格已經精準切欄，僅在無表格時才用純文字後備；先合併價錢內空格）
+                if supplier != "金山洋行" or not tables:
+                    for line in lines:
+                        fixed_line = re.sub(r"\$\s*([\d.\s]+)", lambda m: "$" + re.sub(r"\s+", "", m.group(1)) + " ", line)
+                        matches = re.finditer(
+                            r"(.*?)(?:\$|HKD|HK\$)\s*(\d+(?:\.\d+)?|清)\s*(?:/\s*)?(磅|LB|KG|P|K|件|箱|包|條|盒)?",
+                            fixed_line,
+                            re.IGNORECASE,
+                        )
+                        for match in matches:
+                            raw_name = match.group(1).strip()
+                            raw_name = re.sub(r"^(抄碼|\d+(\.\d+)?[KkPp][Gg]?)\s*", "", raw_name).strip()
+                            raw_name = re.sub(r"[\$\s/\|]+$", "", raw_name).strip()
+                            c_raw = clean_string(raw_name)
+                            if len(c_raw) > 2 and c_raw not in robust_pool:
+                                robust_pool[c_raw] = {
+                                    "price": match.group(2),
+                                    "unit": match.group(3) or "",
+                                    "raw_name": raw_name,
+                                }
     return robust_pool
 
 
@@ -227,9 +229,9 @@ def parse_cloud_pdf_bytes(pdf_bytes, supplier, file_name):
         if len(clean_string(raw_name_text)) < 2 or not re.search(r"[\u4e00-\u9fa5A-Za-z]", raw_name_text):
             continue
 
-        price_str = str(item["price"]).strip()
+        price_str = normalize_spaced_price(item["price"])
         unit_str = str(item.get("unit", "")).strip()
-        if price_str == "清" or "sold" in price_str.lower():
+        if not price_str or price_str == "清" or "sold" in price_str.lower():
             continue
         num_m = re.search(r"(\d+(?:\.\d+)?)", price_str)
         if not num_m or float(num_m.group(1)) <= 0.0:

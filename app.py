@@ -1,4 +1,6 @@
+import base64
 import hashlib
+import hmac
 import time
 from datetime import datetime
 import pytz
@@ -55,6 +57,47 @@ inject_styles()
 
 # 預設密碼雜湊（建議於 Streamlit Cloud Secrets 設定 app_password 覆蓋）
 _FALLBACK_PW_HASH = "d7f305151bec39d76127aa578e4950f23c5fadff39c4cc1b244fcf30345a4489"
+_REMEMBER_DAYS = 14
+
+
+def _get_signing_key() -> bytes:
+    """產生伺服器端簽章金鑰（優先使用 Secrets 私鑰，避免偽造登入 Token）"""
+    parts = [_FALLBACK_PW_HASH]
+    try:
+        if "app_password" in st.secrets:
+            parts.append(str(st.secrets["app_password"]))
+        if "gcp_service_account" in st.secrets and "private_key_id" in st.secrets["gcp_service_account"]:
+            parts.append(str(st.secrets["gcp_service_account"]["private_key_id"]))
+    except Exception:
+        pass
+    return hashlib.sha256("::".join(parts).encode("utf-8")).digest()
+
+
+def _create_remember_token(username: str, days: int = _REMEMBER_DAYS) -> str:
+    exp = int(time.time()) + days * 86400
+    payload_raw = f"{username}|{exp}".encode("utf-8")
+    payload_b64 = base64.urlsafe_b64encode(payload_raw).decode("ascii").rstrip("=")
+    sig = hmac.new(_get_signing_key(), payload_b64.encode("ascii"), hashlib.sha256).hexdigest()[:24]
+    return f"{payload_b64}.{sig}"
+
+
+def _verify_remember_token(token: str):
+    """驗證簽章與有效期限，回傳使用者名稱或 None"""
+    if not token or "." not in token:
+        return None
+    try:
+        payload_b64, sig = token.rsplit(".", 1)
+        expected = hmac.new(_get_signing_key(), payload_b64.encode("ascii"), hashlib.sha256).hexdigest()[:24]
+        if not hmac.compare_digest(sig, expected):
+            return None
+        padded = payload_b64 + "=" * (-len(payload_b64) % 4)
+        decoded = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
+        username, exp_str = decoded.rsplit("|", 1)
+        if int(time.time()) > int(exp_str):
+            return None
+        return username.strip() or "User"
+    except Exception:
+        return None
 
 
 def _verify_password(input_pw: str) -> bool:
@@ -69,9 +112,23 @@ def _verify_password(input_pw: str) -> bool:
 
 
 def check_password() -> bool:
-    """安全登入檢查"""
+    """安全登入檢查（支援 HMAC 簽章『記住我』免重複登入）"""
     if st.session_state.get("login_success"):
         return True
+
+    # 檢查安全簽章 Token（取代舊版不安全的 ?auth=valid）
+    token = st.query_params.get("s", "")
+    if token:
+        verified_user = _verify_remember_token(token)
+        if verified_user:
+            st.session_state["login_success"] = True
+            st.session_state["username"] = verified_user
+            return True
+        else:
+            try:
+                del st.query_params["s"]
+            except Exception:
+                pass
 
     st.markdown("<br><br>", unsafe_allow_html=True)
     _, col2, _ = st.columns([1.2, 1.8, 1.2])
@@ -82,13 +139,23 @@ def check_password() -> bool:
             with st.form("login_form", border=False):
                 username = st.text_input("👤 使用者名稱", placeholder="輸入你的名字（例如：Francis）")
                 password = st.text_input("🔑 登入密碼", type="password", placeholder="請輸入系統密碼")
+                remember_me = st.checkbox(f"☑️ 記住我（{_REMEMBER_DAYS} 天內免重複登入，可加入書籤直接開啟）", value=True)
                 submitted = st.form_submit_button("🚀 登入系統", type="primary", use_container_width=True)
                 if submitted:
                     if not username.strip():
                         st.warning("⚠️ 請填寫使用者名稱！")
                     elif _verify_password(password):
+                        clean_user = username.strip()
                         st.session_state["login_success"] = True
-                        st.session_state["username"] = username.strip()
+                        st.session_state["username"] = clean_user
+                        if remember_me:
+                            st.query_params["s"] = _create_remember_token(clean_user)
+                        else:
+                            try:
+                                if "s" in st.query_params:
+                                    del st.query_params["s"]
+                            except Exception:
+                                pass
                         st.rerun()
                     else:
                         st.error("❌ 密碼錯誤，請重新輸入！")
@@ -164,9 +231,10 @@ with st.sidebar:
 
     st.markdown("---")
     if st.button("🚪 登出系統", use_container_width=True):
+        st.query_params.clear()
         st.session_state.clear()
         st.rerun()
-    st.caption("v2.1 Clean Edition")
+    st.caption("v2.2 Clean & 金山修復版")
 
 # ==========================================
 # 🎯 簡潔標題 + 主分頁導覽
