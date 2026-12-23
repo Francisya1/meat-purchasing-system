@@ -44,7 +44,7 @@ def list_drive_pdfs():
     return all_files
 
 
-PARSER_VERSION = "v2.3_jinshan_fix"
+PARSER_VERSION = "v2.4_lb_unit_fix"
 
 
 @st.cache_data(show_spinner=False, ttl=86400)
