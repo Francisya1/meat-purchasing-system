@@ -86,13 +86,24 @@ def deep_decode_item(raw_name, p_price_str, p_unit_str):
             up_name = up_name.replace(spec_match.group(0), "").strip()
 
     # ==========================================
-    # 🎯 全域產地與品牌抽離
+    # 🎯 全域產地與品牌抽離（支援金山洋行單字簡寫如「巴」「美」「澳」）
     # ==========================================
+    SHORT_ORIGIN_PREFIX = {
+        "美": "美國", "巴": "巴西", "澳": "澳洲", "紐": "紐西蘭", "泰": "泰國",
+        "荷": "荷蘭", "丹": "丹麥", "加": "加拿大", "西": "西班牙", "英": "英國",
+        "法": "法國", "德": "德國", "阿": "阿根廷", "烏": "烏拉圭", "波": "波蘭",
+        "中": "中國", "日": "日本", "越": "越南", "智": "智利",
+    }
     for origin in KNOWN_ORIGINS:
         if origin in up_name:
             extracted_origin = origin
             up_name = up_name.replace(origin, "").strip() 
             break
+    if extracted_origin == "未標明":
+        m_short = re.match(r"^([美巴澳紐泰荷丹加西英法德阿烏波中日越智])(?:\s+|(?=[A-Za-z]))", up_name)
+        if m_short and m_short.group(1) in SHORT_ORIGIN_PREFIX:
+            extracted_origin = SHORT_ORIGIN_PREFIX[m_short.group(1)]
+            up_name = up_name[m_short.end():].strip()
             
     for brand in KNOWN_BRANDS:
         if brand in up_name.upper():
@@ -106,11 +117,21 @@ def deep_decode_item(raw_name, p_price_str, p_unit_str):
         clean_product_name = "未命名貨品"
 
     # ==========================================
-    # 🎯 計價單位智慧推導
+    # 🎯 計價單位智慧推導（修復哲朗 /K 與新興城 15.0K 換算）
     # ==========================================
-    raw_unit_upper = str(p_unit_str).upper()
-    if "KG" in raw_unit_upper or "公斤" in raw_unit_upper or "/K" in raw_unit_upper: detected_unit = "KG"
-    elif "箱" in raw_unit_upper or "CTN" in raw_unit_upper or "包" in raw_unit_upper or "隻" in raw_unit_upper or "PC" in raw_unit_upper: detected_unit = "箱/件"
+    raw_unit_upper = str(p_unit_str).strip().upper()
+    raw_price_upper = str(p_price_str).strip().upper()
+    if (
+        "KG" in raw_unit_upper
+        or "公斤" in raw_unit_upper
+        or "/K" in raw_unit_upper
+        or raw_unit_upper == "K"
+        or re.search(r"\d\s*K(?:G)?$", raw_unit_upper)
+        or re.search(r"\d\s*K(?:G)?$", raw_price_upper)
+    ):
+        detected_unit = "KG"
+    elif "箱" in raw_unit_upper or "CTN" in raw_unit_upper or "包" in raw_unit_upper or "隻" in raw_unit_upper or "PC" in raw_unit_upper:
+        detected_unit = "箱/件"
 
     box_signals = [r'\*', r'X', r'箱', r'包', r'CTN', r'PKT', r'\d+\s*加\s*\d+']
     has_box_signal = any(re.search(signal, str(raw_name) + str(extracted_spec), re.IGNORECASE) for signal in box_signals)

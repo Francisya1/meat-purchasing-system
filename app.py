@@ -1,211 +1,239 @@
-import streamlit as st
-import streamlit.components.v1 as components
-import random
+import hashlib
 import time
 from datetime import datetime
-import re
+import pytz
+import streamlit as st
 
-st.set_page_config(page_title="更新報價及搜尋系統 - Francis", layout="wide", page_icon="📊")
-
-# ==========================================
-# 🗄️ 全域系統抽屜 (Session State) 初始化
-# ==========================================
-if 'login_success' not in st.session_state: st.session_state['login_success'] = False
-if 'username' not in st.session_state: st.session_state['username'] = "User"
-if 'preview_data' not in st.session_state: st.session_state['preview_data'] = None
-if 'current_supplier' not in st.session_state: st.session_state['current_supplier'] = None
-if 'current_quote_date' not in st.session_state: st.session_state['current_quote_date'] = None
-if 'bulk_matches' not in st.session_state: st.session_state['bulk_matches'] = None
-if 'inbox_data' not in st.session_state: st.session_state['inbox_data'] = None
-if 'radar_sup' not in st.session_state: st.session_state['radar_sup'] = None
-if 'radar_date_str' not in st.session_state: st.session_state['radar_date_str'] = None
-if 'anomaly_data' not in st.session_state: st.session_state['anomaly_data'] = None
-if 'quote_cart' not in st.session_state: st.session_state['quote_cart'] = []
+st.set_page_config(
+    page_title="凍肉報價與採購分析系統 - Francis",
+    layout="wide",
+    page_icon="🥩",
+    initial_sidebar_state="expanded",
+)
 
 # ==========================================
-# 📥 匯入底層模組與拆分後的分頁
+# 🗄️ Session State 初始化
 # ==========================================
-from modules.google_db import fetch_all_google_data, SUPPLIERS, clean_string
+DEFAULTS = {
+    "login_success": False,
+    "username": "User",
+    "preview_data": None,
+    "current_supplier": None,
+    "current_quote_date": None,
+    "bulk_matches": None,
+    "inbox_data": None,
+    "radar_sup": None,
+    "radar_date_str": None,
+    "anomaly_data": None,
+    "abs_anom_data": None,
+    "semantic_data": None,
+    "health_errors": None,
+    "ghost_data": None,
+    "quote_cart": [],
+    "search_query_input": "",
+    "trend_query_input": "",
+}
+for k, v in DEFAULTS.items():
+    if k not in st.session_state:
+        st.session_state[k] = v
+
+from modules.config import ACTIVE_SUPPLIERS, HEADER_MAP, FILENAME_MAPPING, STATIC_DICT
+from modules.google_db import (
+    fetch_all_google_data,
+    parse_history_records,
+    get_supplier_latest_dates,
+)
+from modules.search_engine import build_master_products
+from modules.ui_styles import inject_styles, get_wavy_loading_html
 from tabs.tab1_update import render_tab1
-from tabs.tab2_search import render_tab2
+from tabs.tab2_search import render_tab2, clear_cloud_search_cache
 from tabs.tab3_analysis import render_tab3
 from tabs.tab4_admin import render_tab4
 from tabs.tab5_quote import render_tab5
 
-components.html(
-    """
-    <script>
-    const stopC = function(e) {
-        if (e.key === 'c' || e.key === 'C') {
-            if (e.target.tagName !== 'INPUT' && e.target.tagName !== 'TEXTAREA') {
-                e.stopImmediatePropagation();
-            }
-        }
-    };
-    window.parent.document.addEventListener('keydown', stopC, true);
-    window.document.addEventListener('keydown', stopC, true);
-    </script>
-    """, height=0, width=0
-)
+inject_styles()
 
-hide_st_style = """
-<style>
-    [data-testid="stHeader"] { background-color: transparent !important; }
-    [data-testid="stActionElements"] { display: none !important; }
-    footer { visibility: hidden; display: none !important; }
-    [data-testid="stStatusWidget"] { visibility: hidden; display: none !important; }
-    :root, .stApp, [data-testid="stAppViewContainer"] {
-        --background-color: #FFFFFF !important; --secondary-background-color: #F8F9FA !important;
-        --text-color: #111111 !important; background-color: #FFFFFF !important; color: #111111 !important;
-    }
-    [data-testid="stSidebar"], .stSidebar { background-color: #F8F9FA !important; border-right: 1px solid #E0E0E0 !important; }
-    .stApp h1, .stApp h2, .stApp h3, .stApp h4, .stApp p, .stApp span, .stApp label { color: #111111 !important; }
-    div[data-testid="stForm"] {
-        background-color: #FFFFFF !important; border: 1px solid #CCCCCC !important;
-        border-radius: 12px !important; padding: 30px !important; box-shadow: 0 4px 15px rgba(0,0,0,0.05) !important;
-    }
-    .stApp input, .stApp select, [data-baseweb="select"] { background-color: #F9F9F9 !important; color: #111111 !important; border-color: #CCCCCC !important; }
-    .stButton > button, div[data-testid="stForm"] button {
-        background-color: #1F77B4 !important; color: #FFFFFF !important; border: none !important;
-        border-radius: 6px !important; font-weight: bold !important; box-shadow: 0 2px 5px rgba(31, 119, 180, 0.3) !important;
-    }
-    .stButton > button:hover, div[data-testid="stForm"] button:hover { background-color: #155B8C !important; color: #FFFFFF !important; }
-    button[title="View fullscreen"] { display: none !important; }
-    
-    .product-card { padding: 12px 15px !important; border: 1px solid #DEDEDE !important; border-radius: 8px !important; margin-bottom: 8px !important; background-color: #FAFAFA !important; transition: 0.3s; }
-    .product-card-header { display: flex !important; justify-content: space-between !important; align-items: center !important; border-bottom: 1px dashed #CCCCCC !important; padding-bottom: 6px !important; margin-bottom: 6px !important; }
-    .product-card-title { font-size: 16px !important; font-weight: 900 !important; color: #111111 !important; margin: 0 !important; }
-    .product-card-body { font-size: 12px !important; color: #666666 !important; line-height: 1.6 !important; }
-    .product-card-price-row { display: flex !important; justify-content: space-between !important; align-items: center !important; margin-top: 6px !important; }
-    .product-card-price { color: #D9534F !important; font-size: 18px !important; font-weight: bold !important; }
-    
-    .sold-out-card { opacity: 0.55 !important; background-color: #F0F0F0 !important; border: 1px dashed #BBBBBB !important; }
-    .sold-out-card:hover { opacity: 0.8 !important; }
-    .sold-out-price { color: #888888 !important; font-size: 15px !important; text-decoration: line-through; }
-    
-    .badge { padding: 3px 8px !important; border-radius: 4px !important; font-size: 11px !important; font-weight: bold !important; background-color: #E6F7FF !important; color: #0066CC !important; }
-    .badge-danger { background-color: #FFEEEE !important; color: #D9534F !important; }
-    .bulk-card { border: 2px solid #1F77B4; border-radius: 10px; padding: 15px; margin-bottom: 15px; background-color: #F4F9FC; }
-    .bulk-header { font-size: 18px; font-weight: 900; color: #1F77B4; border-bottom: 2px solid #1F77B4; padding-bottom: 8px; margin-bottom: 10px; }
-    .bulk-section { font-size: 14px; color: #333; margin-bottom: 10px; line-height: 1.6; }
-    .bulk-price-tag { display: inline-block; background: #fff; border: 1px solid #ddd; padding: 4px 8px; border-radius: 5px; margin: 2px 4px 2px 0; font-size: 13px; font-weight: bold; }
-    .bulk-cheapest { border-color: #D9534F; color: #D9534F; }
-    .bulk-history { background: #fff; padding: 10px; border-radius: 6px; border: 1px dashed #bbb; margin-bottom: 10px; }
-    .bulk-conclusion { background: #E8F5E9; padding: 10px; border-radius: 6px; color: #2E7D32; font-weight: bold; border-left: 5px solid #4CAF50; margin-bottom: 5px; }
-    .bulk-warning { background: #FFF3E0; padding: 10px; border-radius: 6px; color: #E65100; font-weight: bold; border-left: 5px solid #FF9800; margin-bottom: 5px; }
-    @keyframes wave-animation { 0%, 40%, 100% { transform: translateY(0); } 20% { transform: translateY(-12px); color: #1F77B4; } }
-    .wave-text { font-size: 22px; font-weight: bold; text-align: center; padding: 40px; color: #555555; }
-    .wave-text span { display: inline-block; animation: wave-animation 1.5s infinite; }
-</style>
-"""
-st.markdown(hide_st_style, unsafe_allow_html=True)
+# 預設密碼雜湊（建議於 Streamlit Cloud Secrets 設定 app_password 覆蓋）
+_FALLBACK_PW_HASH = "d7f305151bec39d76127aa578e4950f23c5fadff39c4cc1b244fcf30345a4489"
 
-def get_wavy_loading_html():
-    msgs = [["正","在","為","你","制","作"," 🍣","🌮","🍧","🍜","🥗"," 中..."], ["大","廚","正","在","火","速","切","肉"," 🔪","🥩","🏃‍♂️"," 中..."]]
-    chars = random.choice(msgs)
-    spans = "".join([f"<span style='animation-delay: {i*0.1}s'>{c}</span>" for i, c in enumerate(chars)])
-    return f"<div class='wave-text'>{spans}</div>"
 
-# ==========================================
-# 🔑 智慧登入系統
-# ==========================================
-def check_password():
-    if st.session_state.get("login_success"): return True
-    if st.query_params.get("auth") == "valid":
-        st.session_state["login_success"] = True
-        st.session_state["username"] = st.query_params.get("user", "User")
+def _verify_password(input_pw: str) -> bool:
+    try:
+        secret_pw = st.secrets.get("app_password", None)
+        if secret_pw:
+            return input_pw == str(secret_pw)
+    except Exception:
+        pass
+    digest = hashlib.sha256(f"indoguna_salt::{input_pw}".encode("utf-8")).hexdigest()
+    return digest == _FALLBACK_PW_HASH
+
+
+def check_password() -> bool:
+    """安全登入檢查（已移除舊版 ?auth=valid URL 繞過漏洞）"""
+    if st.session_state.get("login_success"):
         return True
 
     st.markdown("<br><br>", unsafe_allow_html=True)
-    col1, col2, col3 = st.columns([1, 2, 1])
+    _, col2, _ = st.columns([1.2, 1.8, 1.2])
     with col2:
-        with st.form("login_form"):
-            st.markdown("<h2 style='text-align: center; margin-top:0; padding-top:0;'>更新報價及搜尋系統</h2><hr style='margin-top:0;'>", unsafe_allow_html=True)
-            username = st.text_input("👤 使用者名稱", placeholder="你的名字 (例如: Francis)")
-            password = st.text_input("🔑 密碼", type="password")
-            st.markdown("<br>", unsafe_allow_html=True)
-            submitted = st.form_submit_button("🚀 登入 / Enter", use_container_width=True)
-            
-            if submitted:
-                if not username.strip(): st.warning("⚠️ 請填寫使用者名稱！")
-                elif password == "Meat2026":
-                    st.session_state["login_success"] = True
-                    st.session_state["username"] = username.strip()
-                    st.query_params["auth"] = "valid"
-                    st.query_params["user"] = username.strip()
-                    st.rerun()
-                else: st.error("❌ 密碼錯誤，請重新輸入！")
+        with st.container(border=True):
+            st.markdown("<div class='login-title'>🥩 凍肉報價與採購系統</div>", unsafe_allow_html=True)
+            st.markdown("<div class='login-sub'>Indoguna Lordly 內部格價、走勢分析及報價平台</div>", unsafe_allow_html=True)
+            with st.form("login_form", border=False):
+                username = st.text_input("👤 使用者名稱", placeholder="輸入你的名字（例如：Francis）")
+                password = st.text_input("🔑 登入密碼", type="password", placeholder="請輸入系統密碼")
+                submitted = st.form_submit_button("🚀 登入系統", type="primary", use_container_width=True)
+                if submitted:
+                    if not username.strip():
+                        st.warning("⚠️ 請填寫使用者名稱！")
+                    elif _verify_password(password):
+                        st.session_state["login_success"] = True
+                        st.session_state["username"] = username.strip()
+                        st.rerun()
+                    else:
+                        st.error("❌ 密碼錯誤，請重新輸入！")
     return False
 
-if not check_password(): st.stop()
 
-# 💡 註冊「美亞」
-ACTIVE_SUPPLIERS = sorted(list(set(SUPPLIERS + ["形澧", "美亞"])))
-HEADER_MAP = {
-    "新興城": {"LB": "新興城 $/LB", "KG": "新興城 $/KG"}, "金山洋行": {"LB": "金山 ($/lb)", "KG": "金山 ($/KG)"},
-    "廣隆": {"LB": "廣隆 $/LB", "KG": "廣隆 $/KG"}, "哲朗": {"LB": "哲朗 $/LB", "KG": "哲朗 $/KG"},
-    "浩新": {"LB": "浩新 $/LB", "KG": "浩新 $/KG"}, "一峰行": {"LB": "一峰行 $/LB", "KG": "一峰行 $/KG"},
-    "恆盛": {"LB": "恆盛 $/LB", "KG": "恆盛 $/KG"}, "萬安(遠東)": {"LB": "萬安 ($/lb)", "KG": "萬安 ($/kg)"}, 
-    "形澧": {"LB": "形澧 $/LB", "KG": "形澧 $/KG"}, "美亞": {"LB": "美亞 $/LB", "KG": "美亞 $/KG"} 
-}
-FILENAME_MAPPING = { "06-07-2026": "新興城", "FEB-2026": "廣隆", "29-Jun-2026": "金山洋行", "哲朗": "哲朗", "Price list": "浩新", "一峰行": "一峰行", "2026-06-22": "恆盛", "萬安": "萬安(遠東)", "形澧": "形澧", "WM09": "美亞" }
-STATIC_DICT = {
-    "雞翼": ["中亦", "中翼", "雞翼", "雞中翼", "翼"], "牛上腦": ["牛上腦", "肩胛肉眼", "chuckroll", "chuck", "上腦"],
-    "雞比": ["雞比", "雞脾", "餅比", "餅脾", "雞腿", "脾肉", "比肉", "全脾", "雞下脾"], "牛小排": ["牛小排", "牛仔骨", "shortrib", "牛排"],
-    "金錢展": ["金展", "金錢展", "金錢𦟌", "牛展", "shin", "shank", "展"], "肉眼": ["肉眼", "ribeye", "rib-eye"],
-    "西冷": ["西冷", "striploin", "sirloin"], "牛柳": ["牛柳", "tenderloin", "fillet"], "豬扒": ["豬扒", "pork chop"],
-    "梅肉": ["梅肉", "pork collar", "豬梅肉", "脢肉"], "豬肋排": ["豬肋排", "肋排", "spare rib", "sparerib", "仔骨"],
-    "肥牛": ["肥牛", "胸腹", "pastrami", "plate", "short plate", "牛腩"]
-}
+if not check_password():
+    st.stop()
 
-loading_ph = st.empty(); loading_ph.markdown(get_wavy_loading_html(), unsafe_allow_html=True)
-target_dict, cat_data, hist_vals, global_origins, ignore_dict = fetch_all_google_data()
+# ==========================================
+# 📥 載入雲端資料庫
+# ==========================================
+loading_ph = st.empty()
+loading_ph.markdown(get_wavy_loading_html("正在同步雲端母表與歷史報價..."), unsafe_allow_html=True)
+try:
+    target_dict, cat_data, hist_vals, global_origins, ignore_dict = fetch_all_google_data()
+except Exception as e:
+    loading_ph.empty()
+    st.error(f"❌ 無法連接 Google Sheets 資料庫：{e}")
+    st.stop()
 loading_ph.empty()
 
-parsed_history = []
-if len(hist_vals) > 1:
-    for hr in hist_vals[1:]:
-        if len(hr) >= 6:
-            try:
-                date_str = hr[1].split()[0] if " " in hr[1] else hr[1]
-                parsed_history.append({'date': datetime.strptime(date_str, "%Y-%m-%d"), 'sku': str(hr[3] if len(hr)>=7 else hr[2]).strip(), 'price': float(hr[5] if len(hr)>=7 else hr[4])})
-            except: pass
+parsed_history = parse_history_records(hist_vals)
+latest_dates = get_supplier_latest_dates(hist_vals)
+master_products = build_master_products(cat_data, target_dict, parsed_history, latest_dates, HEADER_MAP)
+total_skus = sum(max(0, len(v) - 2) for v in cat_data.values() if v)
+hk_today = datetime.now(pytz.timezone("Asia/Hong_Kong")).date()
 
+# ==========================================
+# 📌 精簡側邊欄 (Sidebar)
+# ==========================================
 with st.sidebar:
-    st.markdown(f"### 👋 歡迎回來, **{st.session_state.get('username', 'User')}**!")
-    st.markdown("---")
-    
-    # 💡 新增：強制刷新母表按鈕 (解決快取記憶的終極武器)
-    if st.button("🔄 強制刷新雲端母表", type="primary", use_container_width=True, help="如果剛在 Excel 新增了欄位或資料，點擊這裡可以立刻同步最新狀態！"):
+    st.markdown(f"### 👋 {st.session_state.get('username', 'User')}")
+    cart_cnt = len(st.session_state.get("quote_cart", []))
+
+    c_m1, c_m2 = st.columns(2)
+    c_m1.metric("追蹤 SKU", total_skus)
+    c_m2.metric("報價車", f"{cart_cnt} 項")
+
+    if st.button("🔄 刷新雲端資料", type="primary", use_container_width=True, help="清除快取，即時同步 Google Sheets 及雲端 PDF"):
         fetch_all_google_data.clear()
-        st.success("✅ 系統記憶已清除，正在載入最新母表...")
-        time.sleep(1)
+        clear_cloud_search_cache()
+        st.toast("✅ 快取已清除，正在重新載入最新資料...")
+        time.sleep(0.5)
         st.rerun()
 
-    if len(hist_vals) > 1: st.metric(label="母表追蹤產品數", value=sum(len(v)-2 for v in cat_data.values() if v))
-    st.markdown("### 各供應商最後報價")
-    if len(hist_vals) > 1:
-        latest_dates = {}
-        for row in hist_vals[1:]:
-            if len(row) >= 6:
-                if len(row) >= 7 and re.match(r'\d{4}-\d{2}-\d{2}', row[1]): latest_dates[row[2]] = row[1]
-                else: latest_dates[row[1]] = row[0].split()[0]
-        for sup in ACTIVE_SUPPLIERS:
-            date_str = latest_dates.get(sup, "尚未更新")
-            if date_str == "尚未更新": st.warning(f"**{sup}** : {date_str}")
-            else: st.success(f"**{sup}** : {date_str}")
-            
+    st.markdown("---")
+    st.markdown("#### 📅 供應商最後更新")
+
+    rows_html = []
+    for sup in ACTIVE_SUPPLIERS:
+        d_str = latest_dates.get(sup)
+        if not d_str:
+            dot_cls = "dot-none"
+            right_txt = "<span style='color:#94A3B8;'>尚未更新</span>"
+        else:
+            try:
+                days_ago = (hk_today - datetime.strptime(d_str, "%Y-%m-%d").date()).days
+            except Exception:
+                days_ago = 0
+            if days_ago <= 14:
+                dot_cls = "dot-fresh"
+                right_txt = f"<span style='color:#047857;font-weight:600;'>{d_str}</span>"
+            else:
+                dot_cls = "dot-stale"
+                right_txt = f"<span style='color:#B45309;font-weight:600;'>{d_str} ({days_ago}日前)</span>"
+        rows_html.append(
+            f"<div class='sup-status-row'>"
+            f"<span><span class='sup-dot {dot_cls}'></span><b>{sup}</b></span>"
+            f"{right_txt}</div>"
+        )
+    st.markdown("".join(rows_html), unsafe_allow_html=True)
+    st.caption("🟢 14日內更新 ｜ 🟠 超過14日 ｜ ⚪ 尚未更新")
+
     st.markdown("---")
     if st.button("🚪 登出系統", use_container_width=True):
-        st.query_params.clear()
         st.session_state.clear()
         st.rerun()
-    st.caption("版本號: v33.2 (移除外部 Cookie 依賴)")
+    st.caption("版本號: v2.0 Pro (Search & Trends)")
 
-tab1, tab2, tab3, tab4, tab5 = st.tabs(["一鍵更新報價", "日常搜尋", "📊 智能入貨分析", "⚙️ 系統管理 (開發者專用)", "🛒 報價計算車"])
+# ==========================================
+# 🎯 頂部品牌標題列 + 主分頁導覽
+# ==========================================
+active_sup_cnt = sum(1 for s in ACTIVE_SUPPLIERS if s in latest_dates)
+st.markdown(
+    f"""
+    <div class='app-hero'>
+        <div>
+            <h2>🥩 凍肉報價與採購分析系統</h2>
+            <p>跨供應商即時格價 · 歷史價格走勢圖 · 報價單自動解析與利潤計算</p>
+        </div>
+        <div style='text-align:right;font-size:13px;color:#E2E8F0;'>
+            <div>已追蹤供應商：<b>{active_sup_cnt} / {len(ACTIVE_SUPPLIERS)}</b></div>
+            <div>歷史報價紀錄：<b>{len(parsed_history):,}</b> 筆</div>
+        </div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 
-with tab1: render_tab1(ACTIVE_SUPPLIERS, HEADER_MAP, target_dict, cat_data, parsed_history, get_wavy_loading_html)
-with tab2: render_tab2(global_origins, STATIC_DICT, cat_data, HEADER_MAP, parsed_history, FILENAME_MAPPING, get_wavy_loading_html)
-with tab3: render_tab3(STATIC_DICT, cat_data, HEADER_MAP, parsed_history)
-with tab4: render_tab4(ACTIVE_SUPPLIERS, HEADER_MAP, target_dict, cat_data, ignore_dict, STATIC_DICT, get_wavy_loading_html)
-with tab5: render_tab5()
+cart_label = f"🛒 報價計算車 ({cart_cnt})" if cart_cnt > 0 else "🛒 報價計算車"
+tab_search, tab_trend, tab_quote, tab_update, tab_admin = st.tabs([
+    "🔍 日常搜尋格價",
+    "📈 價格走勢與入貨分析",
+    cart_label,
+    "📤 更新報價單",
+    "⚙️ 系統管理",
+])
+
+with tab_search:
+    render_tab2(
+        global_origins=global_origins,
+        master_products=master_products,
+        active_suppliers=ACTIVE_SUPPLIERS,
+        get_wavy_loading_html=get_wavy_loading_html,
+    )
+
+with tab_trend:
+    render_tab3(
+        master_products=master_products,
+        parsed_history=parsed_history,
+        active_suppliers=ACTIVE_SUPPLIERS,
+        get_wavy_loading_html=get_wavy_loading_html,
+    )
+
+with tab_quote:
+    render_tab5()
+
+with tab_update:
+    render_tab1(
+        ACTIVE_SUPPLIERS=ACTIVE_SUPPLIERS,
+        HEADER_MAP=HEADER_MAP,
+        target_dict=target_dict,
+        cat_data=cat_data,
+        parsed_history=parsed_history,
+        get_wavy_loading_html=get_wavy_loading_html,
+    )
+
+with tab_admin:
+    render_tab4(
+        ACTIVE_SUPPLIERS=ACTIVE_SUPPLIERS,
+        HEADER_MAP=HEADER_MAP,
+        target_dict=target_dict,
+        cat_data=cat_data,
+        ignore_dict=ignore_dict,
+        STATIC_DICT=STATIC_DICT,
+        get_wavy_loading_html=get_wavy_loading_html,
+    )
