@@ -5,7 +5,7 @@ import pytz
 import streamlit as st
 
 st.set_page_config(
-    page_title="凍肉報價與採購分析系統 - Francis",
+    page_title="凍肉報價與採購系統 - Francis",
     layout="wide",
     page_icon="🥩",
     initial_sidebar_state="expanded",
@@ -37,7 +37,7 @@ for k, v in DEFAULTS.items():
     if k not in st.session_state:
         st.session_state[k] = v
 
-from modules.config import ACTIVE_SUPPLIERS, HEADER_MAP, FILENAME_MAPPING, STATIC_DICT
+from modules.config import ACTIVE_SUPPLIERS, HEADER_MAP, STATIC_DICT
 from modules.google_db import (
     fetch_all_google_data,
     parse_history_records,
@@ -69,7 +69,7 @@ def _verify_password(input_pw: str) -> bool:
 
 
 def check_password() -> bool:
-    """安全登入檢查（已移除舊版 ?auth=valid URL 繞過漏洞）"""
+    """安全登入檢查"""
     if st.session_state.get("login_success"):
         return True
 
@@ -99,7 +99,7 @@ if not check_password():
     st.stop()
 
 # ==========================================
-# 📥 載入雲端資料庫
+# 📥 載入雲端資料庫（沿用 Streamlit Secrets 雲端連線）
 # ==========================================
 loading_ph = st.empty()
 loading_ph.markdown(get_wavy_loading_html("正在同步雲端母表與歷史報價..."), unsafe_allow_html=True)
@@ -118,7 +118,7 @@ total_skus = sum(max(0, len(v) - 2) for v in cat_data.values() if v)
 hk_today = datetime.now(pytz.timezone("Asia/Hong_Kong")).date()
 
 # ==========================================
-# 📌 精簡側邊欄 (Sidebar)
+# 📌 簡潔側邊欄 (Sidebar)
 # ==========================================
 with st.sidebar:
     st.markdown(f"### 👋 {st.session_state.get('username', 'User')}")
@@ -128,15 +128,15 @@ with st.sidebar:
     c_m1.metric("追蹤 SKU", total_skus)
     c_m2.metric("報價車", f"{cart_cnt} 項")
 
-    if st.button("🔄 刷新雲端資料", type="primary", use_container_width=True, help="清除快取，即時同步 Google Sheets 及雲端 PDF"):
+    if st.button("🔄 刷新雲端資料", type="primary", use_container_width=True):
         fetch_all_google_data.clear()
         clear_cloud_search_cache()
-        st.toast("✅ 快取已清除，正在重新載入最新資料...")
-        time.sleep(0.5)
+        st.toast("✅ 已刷新最新雲端資料")
+        time.sleep(0.4)
         st.rerun()
 
     st.markdown("---")
-    st.markdown("#### 📅 供應商最後更新")
+    st.markdown("**📅 供應商最後更新**")
 
     rows_html = []
     for sup in ACTIVE_SUPPLIERS:
@@ -154,45 +154,29 @@ with st.sidebar:
                 right_txt = f"<span style='color:#047857;font-weight:600;'>{d_str}</span>"
             else:
                 dot_cls = "dot-stale"
-                right_txt = f"<span style='color:#B45309;font-weight:600;'>{d_str} ({days_ago}日前)</span>"
+                right_txt = f"<span style='color:#B45309;font-weight:600;'>{d_str}</span>"
         rows_html.append(
             f"<div class='sup-status-row'>"
             f"<span><span class='sup-dot {dot_cls}'></span><b>{sup}</b></span>"
             f"{right_txt}</div>"
         )
     st.markdown("".join(rows_html), unsafe_allow_html=True)
-    st.caption("🟢 14日內更新 ｜ 🟠 超過14日 ｜ ⚪ 尚未更新")
 
     st.markdown("---")
     if st.button("🚪 登出系統", use_container_width=True):
         st.session_state.clear()
         st.rerun()
-    st.caption("版本號: v2.0 Pro (Search & Trends)")
+    st.caption("v2.1 Clean Edition")
 
 # ==========================================
-# 🎯 頂部品牌標題列 + 主分頁導覽
+# 🎯 簡潔標題 + 主分頁導覽
 # ==========================================
-active_sup_cnt = sum(1 for s in ACTIVE_SUPPLIERS if s in latest_dates)
-st.markdown(
-    f"""
-    <div class='app-hero'>
-        <div>
-            <h2>🥩 凍肉報價與採購分析系統</h2>
-            <p>跨供應商即時格價 · 歷史價格走勢圖 · 報價單自動解析與利潤計算</p>
-        </div>
-        <div style='text-align:right;font-size:13px;color:#E2E8F0;'>
-            <div>已追蹤供應商：<b>{active_sup_cnt} / {len(ACTIVE_SUPPLIERS)}</b></div>
-            <div>歷史報價紀錄：<b>{len(parsed_history):,}</b> 筆</div>
-        </div>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
+st.markdown("### 🥩 凍肉報價與採購系統")
 
 cart_label = f"🛒 報價計算車 ({cart_cnt})" if cart_cnt > 0 else "🛒 報價計算車"
 tab_search, tab_trend, tab_quote, tab_update, tab_admin = st.tabs([
     "🔍 日常搜尋格價",
-    "📈 價格走勢與入貨分析",
+    "📈 價格走勢與入貨",
     cart_label,
     "📤 更新報價單",
     "⚙️ 系統管理",
