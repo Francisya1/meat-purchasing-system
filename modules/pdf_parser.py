@@ -95,15 +95,10 @@ def _parse_meiya_line(line):
 
 
 def _parse_xingfeng_line(line):
-    """形澧 / 形灃食品專屬行解析"""
+    """形澧 / 形灃食品專屬行解析（報價一律為 $/LB，除非價錢本身明確標示 /kg 或 /k）"""
     line = line.strip()
     if len(line) < 5:
         return None
-
-    raw_unit = ""
-    u_match = re.search(r"(kg|g|lb|lbs|oz|pc|box|箱|件|包|條|盒)", line, re.IGNORECASE)
-    if u_match:
-        raw_unit = u_match.group(1)
 
     cleaned = re.sub(r"(?<=\d)\s+(kg|g|lb|lbs|oz)\b", r"\1", line, flags=re.IGNORECASE)
     cleaned = re.sub(r"\s*([*xX])\s*", r"\1", cleaned)
@@ -111,10 +106,20 @@ def _parse_xingfeng_line(line):
 
     raw_price = 0.0
     price_token = ""
+    raw_unit = "LB"
     for token in reversed(tokens):
-        tc = re.sub(r"[^0-9\.a-zA-Z\u4e00-\u9fa5]", "", token)
+        tc = re.sub(r"[^0-9\.a-zA-Z\u4e00-\u9fa5/]", "", token)
         if not tc:
             continue
+        # 若價錢本身緊貼 /k 或 /kg（例如 45.0/k），才判為 KG
+        m_k = re.match(r"^(\d+(?:\.\d+)?)\s*/\s*(?:kg|k)$", tc, re.IGNORECASE)
+        if m_k:
+            val = float(m_k.group(1))
+            if 1.0 <= val <= 5000.0:
+                raw_price = val
+                price_token = token
+                raw_unit = "KG"
+                break
         if re.search(r"(kg|g|lb|lbs|oz|pc|box|箱|件|包|條|盒)$", tc.lower()):
             continue
         if re.match(r"^P\d+$", tc, re.IGNORECASE):
@@ -124,6 +129,7 @@ def _parse_xingfeng_line(line):
             if 1.0 <= val <= 5000.0:
                 raw_price = val
                 price_token = token
+                raw_unit = "LB"
                 break
 
     if raw_price > 0:

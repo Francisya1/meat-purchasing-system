@@ -117,27 +117,21 @@ def scan_pdf_with_anchors(pdf_bytes, targets, supplier_name=""):
                     elif price_match:
                         raw_price = float(price_match.group(1))
                         
-                        # 💡 直接從抓到的價錢標籤判斷單位 (15.0K 就是 KG，9.5P 就是 LB)
+                        # 💡 只有價錢本身或緊鄰單位明確寫明 /K、/KG、KG、公斤，才視為 KG；一律預設 LB（絕不因包裝重量如 10kg 誤判）
                         match_text = price_match.group(0).lower()
                         if 'k' in match_text or 'kg' in match_text or '公斤' in match_text:
                             unit = "KG"
                         elif 'p' in match_text or 'lb' in match_text or '磅' in match_text:
                             unit = "LB"
-                        elif supplier_name == "形澧": 
+                        elif supplier_name == "形澧":
                             unit = "LB"
                         else:
-                            ctx = right_side.lower()
-                            if re.search(r'(kg|公斤|/k)', ctx): unit = "KG"
-                            elif re.search(r'(lb|磅|/l|/p)', ctx): unit = "LB"
+                            # 只看價錢後面緊跟的 12 個字元，絕不掃整行（避免 4kg+ / 10kg 包裝規格誤判）
+                            after_price = right_side[price_match.end() : price_match.end() + 12].strip().lower()
+                            if re.match(r"^(?:/\s*)?(?:kg|k|公斤)(?![a-z0-9])", after_price):
+                                unit = "KG"
                             else:
-                                full_row = " ".join(row).lower()
-                                if "kg" in full_row or "公斤" in full_row:
-                                    if "lb" not in full_row and "磅" not in full_row:
-                                        unit = "KG"
-                                    else:
-                                        unit = "LB"
-                                else:
-                                    unit = "LB"
+                                unit = "LB"
                     else:
                         continue 
 

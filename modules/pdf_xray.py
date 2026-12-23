@@ -140,21 +140,21 @@ def deep_decode_item(raw_name, p_price_str, p_unit_str):
         clean_product_name = "未命名貨品"
 
     # ==========================================
-    # 🎯 計價單位智慧推導（修復哲朗 /K 與新興城 15.0K 換算）
+    # 🎯 計價單位智慧推導（預設一律 $/LB；只有價錢或單位欄明確標示 KG / K / 公斤才換算）
     # ==========================================
     raw_unit_upper = str(p_unit_str).strip().upper()
     raw_price_upper = str(p_price_str).strip().upper()
     if (
-        "KG" in raw_unit_upper
+        raw_unit_upper in ("KG", "K", "公斤", "/KG", "/K")
+        or re.search(r"(?:^|/|\d)\s*K(?:G)?$", raw_unit_upper)
+        or re.search(r"\d\s*/?\s*K(?:G)?$", raw_price_upper)
         or "公斤" in raw_unit_upper
-        or "/K" in raw_unit_upper
-        or raw_unit_upper == "K"
-        or re.search(r"\d\s*K(?:G)?$", raw_unit_upper)
-        or re.search(r"\d\s*K(?:G)?$", raw_price_upper)
     ):
         detected_unit = "KG"
-    elif "箱" in raw_unit_upper or "CTN" in raw_unit_upper or "包" in raw_unit_upper or "隻" in raw_unit_upper or "PC" in raw_unit_upper:
+    elif any(u in raw_unit_upper for u in ("箱", "CTN", "包", "隻", "PC", "件", "盒", "碟", "條", "塊")):
         detected_unit = "箱/件"
+    else:
+        detected_unit = "LB"
 
     box_signals = [r'\*', r'X', r'箱', r'包', r'CTN', r'PKT', r'\d+\s*加\s*\d+']
     has_box_signal = any(re.search(signal, str(raw_name) + str(extracted_spec), re.IGNORECASE) for signal in box_signals)
