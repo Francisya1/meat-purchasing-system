@@ -44,8 +44,13 @@ def list_drive_pdfs():
     return all_files
 
 
+PARSER_VERSION = "v2.3_jinshan_fix"
+
+
 @st.cache_data(show_spinner=False, ttl=86400)
-def cached_parse_cloud_pdf(file_id, supplier, file_name):
+def cached_parse_cloud_pdf(file_id, supplier, file_name, parser_ver=PARSER_VERSION):
+    # parser_ver 不加底線，Streamlit 會把版本號納入快取 key，升級時自動失效舊快取
+    _ = parser_ver
     drive_service = get_drive_connection()
     request = drive_service.files().get_media(fileId=file_id)
     fh = io.BytesIO()
